@@ -3,7 +3,7 @@ import { line, initLine, ledgerUrl, pickAndShare, inLineApp, openExternal, webUr
 import { store } from './store.js';
 import { h, mount, fitText, emptyArt, skeleton, icon, avatar, toast, sheet, confirmBox, copyText, download } from './ui.js';
 import {
-  CURRENCIES, CATEGORIES, FUND_ID, categoryOf, formatMoney, formatMinor, fromMinor, decimalsOf, recordShares, amountSplit,
+  CURRENCIES, CATEGORIES, FUND_ID, categoryOf, formatMoney, formatMinor, fromMinor, decimalsOf, recordShares, recordBaseMinor, amountSplit,
   settlementBalances, fundCash, stats, validateRecord, currencyGroups, guessCategory, evalAmount, allocate,
 } from './money.js';
 import { minTransfers } from './settle.js';
@@ -282,6 +282,33 @@ async function openLedger(id, { keepScroll = false, join = null } = {}) {
 const reload = () => openLedger(S.ledger.id, { keepScroll: true });
 
 const merged = () => S.ledger.mergeCurrencies == null || !!S.ledger.mergeCurrencies;
+// 分開結算的帳本不換匯，以前外幣紀錄存的匯率是 1：顯示「≈ 多少台幣」時改用參考匯率
+// （帳本固定匯率，或消費日的匯率；匯率在背景載入後補上）
+const rateLoading = new Set();
+function refRate(r, b) {
+  if (r.currency === b) return 1;
+  if (merged() || Number(r.rate) !== 1) return Number(r.rate) || 0;
+  const fixed = (S.ledger.fixedRates || {})[r.currency];
+  if (fixed) return Number(fixed);
+  const k = `${b}|${r.date}`;
+  if (!(k in S.rates)) {
+    if (!rateLoading.has(k)) {
+      rateLoading.add(k);
+      store.rates(b, r.date).catch(() => null).then((t) => {
+        S.rates[k] = t;
+        document.querySelectorAll('.rec-amt .conv').forEach((el) => { const x = S.records.find((y) => y.id === el.dataset.rid); if (x) el.textContent = convText(x, b); });
+      });
+    }
+    return 0;
+  }
+  const t = S.rates[k];
+  const v = t && (t.rates || t)[r.currency];
+  return v ? Number(v) : 0;
+}
+function convText(r, b) {
+  const rate = refRate(r, b);
+  return rate > 0 ? `≈ ${formatMinor(recordBaseMinor({ ...r, rate }, b), b)}` : '';
+}
 /** 依帳本設定取得結算群組（合併＝一組；分開＝每個幣別一組） */
 function groups() {
   return currencyGroups(S.records, S.ledger).map((g) => {
@@ -383,7 +410,8 @@ function listTab() {
     return h('section', { class: 'day' },
       h('h3', { class: 'day-head' }, `${d.getMonth() + 1} 月 ${d.getDate()} 日（${wd[d.getDay()]}）`),
       h('ul', { class: 'rec-list' }, rs.map((r) => {
-        const { total, shares } = recordShares(r, b);
+        const ec = merged() ? b : r.currency;
+        const { total, shares } = recordShares(r, ec);
         const effect = S.meId ? (r.payerId === S.meId ? total : 0) - (shares[S.meId] || 0) : 0;
         const glyph = r.type === 'expense' ? categoryOf(r.category).icon : r.type === 'transfer' ? '⇄' : '🏦';
         return h('li', {}, h('button', { class: `rec ${r.id === flash ? 'flash' : ''}`, onclick: () => editor(r) },
@@ -391,8 +419,8 @@ function listTab() {
           h('span', { class: 'rec-main' }, h('strong', {}, r.title || describeRecord(r, S.members)), h('small', {}, describeRecord(r, S.members))),
           h('span', { class: 'rec-amt' },
             h('strong', {}, formatMoney(Number(r.amount), r.currency)),
-            r.currency !== b ? h('small', {}, `≈ ${formatMinor(total, b)}`) : null,
-            effect ? h('small', { class: effect > 0 ? 'pos' : 'neg' }, `你 ${formatMinor(effect, b, { sign: true })}`) : null)));
+            r.currency !== b ? h('small', { class: 'conv', 'data-rid': r.id }, convText(r, b)) : null,
+            effect ? h('small', { class: effect > 0 ? 'pos' : 'neg' }, `你 ${formatMinor(effect, ec, { sign: true })}`) : null)));
       })));
   })];
 }
@@ -826,7 +854,7 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
   };
   const ensureRate = async ({ force = false } = {}) => {
     if (r.currency === b) { r.rate = 1; rateSrc = ''; return; }
-    if (!force && (rateSrc === 'manual' || rateSrc === 'saved')) return;
+    if (!force && (rateSrc === 'manual' || (rateSrc === 'saved' && (merged() || Number(r.rate) !== 1)))) return;
     const fixed = (S.ledger.fixedRates || {})[r.currency];
     if (fixed) { r.rate = fixed; rateSrc = 'fixed'; return; }
     const t = await fetchRates(r.date);
@@ -835,7 +863,8 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
   };
   const drawRate = () => {
     if (r.currency === b) return rateBox.replaceChildren();
-    if (!merged()) { r.rate = 1; return mount(rateBox, h('p', { class: 'hint' }, `這本帳本各幣別分開結算，${r.currency} 不需要匯率。`)); }
+    if (!merged()) return mount(rateBox, h('p', { class: 'hint' }, `這本帳本各幣別分開結算，${r.currency} 不換匯。`,
+      Number(r.rate) > 0 && Number(r.rate) !== 1 ? `參考匯率 1 ${r.currency} ≈ ${+Number(r.rate).toPrecision(4)} ${b}（只用來顯示約當${CURRENCIES[b] ? CURRENCIES[b].name : b}）。` : ''));
     const inp = h('input', { class: 'input rate', inputmode: 'decimal', value: r.rate, 'aria-label': '匯率', oninput: () => { r.rate = inp.value; rateSrc = 'manual'; drawSplit(); drawConv(); drawSrc(); } });
     const conv = h('span', { class: 'hint' });
     const src = h('div', { class: 'rate-src' });
