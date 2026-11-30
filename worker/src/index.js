@@ -53,8 +53,29 @@ async function getLedgerRow(env, id) {
   if (!l) throw new HttpError(404, '找不到這本帳本');
   return l;
 }
+// 以前「各幣別分開結算」時，網頁把外幣紀錄的匯率存成 1（不換匯）；改成合併結算後，¥ 會被當成 NT$ 直接相加。
+// 載入帳本時把這些紀錄補上真實匯率（帳本固定匯率，或消費日匯率）；取不到匯率的下次載入再補
+async function repairRates(env, l) {
+  const { results } = await env.DB.prepare('SELECT id, currency, date FROM records WHERE ledger_id = ? AND currency != ? AND rate = 1').bind(l.id, l.base_currency).all();
+  if (!results.length) return;
+  const fixed = JSON.parse(l.fixed_rates || '{}');
+  const tables = {};
+  const fixes = [];
+  for (const r of results) {
+    let v = Number(fixed[r.currency]) || 0;
+    if (!v) {
+      // eslint-disable-next-line no-await-in-loop
+      if (!(r.date in tables)) tables[r.date] = await rates(env, l.base_currency, r.date).catch(() => null);
+      v = Number(((tables[r.date] || {}).rates || {})[r.currency]) || 0;
+    }
+    if (v > 0) fixes.push(env.DB.prepare('UPDATE records SET rate = ? WHERE id = ? AND rate = 1').bind(Number(v.toPrecision(6)), r.id));
+  }
+  if (fixes.length) await env.DB.batch(fixes);
+}
+
 async function loadLedger(env, id) {
   const l = await getLedgerRow(env, id);
+  await repairRates(env, l);
   const [m, r] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM members WHERE ledger_id = ? ORDER BY created_at').bind(id),
     env.DB.prepare('SELECT * FROM records WHERE ledger_id = ? AND deleted = 0 ORDER BY date, created_at').bind(id),

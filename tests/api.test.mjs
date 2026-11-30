@@ -438,3 +438,33 @@ test('網路慢被按好幾次：同一個編號只留第一筆', async () => {
   assert.equal(weird.status, 200);
   assert.match(weird.data.id, /^[0-9a-f]{16}$/);
 });
+
+test('分開結算時存成匯率 1 的日幣紀錄：改成合併結算後要換算，不能直接相加', async () => {
+  const mk = await call('robin', 'POST', '/api/ledgers', { name: '名古屋', baseCurrency: 'TWD', members: ['錢夫人', 'Shu'], claimFirst: true });
+  const lid = mk.data.id;
+  await call('robin', 'PATCH', `/api/ledgers/${lid}`, { mergeCurrencies: 0 });
+  const ms = (await call('robin', 'GET', `/api/ledgers/${lid}`)).data.members;
+  const both = { mode: 'equal', parts: Object.fromEntries(ms.map((m) => [m.id, true])) };
+  const add = (o) => call('robin', 'POST', `/api/ledgers/${lid}/records`, { type: 'expense', title: 'x', category: 'food', payerId: ms[0].id, split: both, date: '2026-11-24', ...o });
+  // 舊版網頁在分開結算時存的樣子：日幣匯率 = 1
+  await add({ title: '五平餅', amount: 1500, currency: 'JPY', rate: 1 });
+  await add({ title: '飯糰', amount: 750, currency: 'JPY', rate: 1, date: '2026-11-23' });
+  await add({ title: '台幣', amount: 1000, currency: 'TWD', rate: 1 });
+  // 改成合併結算
+  await call('robin', 'PATCH', `/api/ledgers/${lid}`, { mergeCurrencies: 1 });
+  const g = (await call('robin', 'GET', `/api/ledgers/${lid}`)).data;
+  const by = Object.fromEntries(g.records.map((r) => [r.title, r]));
+  assert.ok(Math.abs(by['五平餅'].rate - 1 / 4.7) < 1e-4, `日幣要補上當天匯率：${by['五平餅'].rate}`);
+  assert.ok(Math.abs(by['飯糰'].rate - 1 / 4.7) < 1e-4);
+  assert.equal(by['台幣'].rate, 1);
+  // 合併後總額：1000 + (1500+750)/4.7 ≈ 1479，而不是 3250
+  const { stats } = await import('../web/js/money.js');
+  const total = stats(g.records, 'TWD').total;
+  assert.ok(total > 1450 && total < 1510, `合併總額 ${total}`);
+  // 帳本有固定匯率時用固定匯率
+  await call('robin', 'PATCH', `/api/ledgers/${lid}`, { fixedRates: { JPY: 0.25 } });
+  await add({ title: '水籤', amount: 300, currency: 'JPY', rate: 1 });
+  const g2 = (await call('robin', 'GET', `/api/ledgers/${lid}`)).data;
+  assert.equal(g2.records.find((r) => r.title === '水籤').rate, 0.25);
+  assert.ok(Math.abs(g2.records.find((r) => r.title === '五平餅').rate - 1 / 4.7) < 1e-4, '已經補過的不再改');
+});
