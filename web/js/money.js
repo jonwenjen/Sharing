@@ -188,6 +188,8 @@ export function settlementBalances(records, base, custodianId) {
   const fund = net[FUND_ID] || 0;
   delete net[FUND_ID];
   if (fund && custodianId) net[custodianId] = (net[custodianId] || 0) + fund;
+  // 沒有保管人時，公費本身當成一方（例如「公費 → 小安」退回餘額），總和才會是 0、算得出轉帳
+  else if (fund) net[FUND_ID] = fund;
   return { net, fundUnassigned: fund && !custodianId ? fund : 0 };
 }
 
@@ -238,9 +240,12 @@ export function mergeMemberInRecord(rec, from, to) {
         np[to] = (on(a) ? 1 : 0) + (on(b) ? 1 : 0);
         out.split = { ...out.split, mode: 'shares', parts: np };
       } else if (mode === 'amount') {
-        const blankA = a === '' || a == null, blankB = b === '' || b == null;
-        parts[to] = blankA && blankB ? '' : (Number(blankA ? 0 : a) || 0) + (Number(blankB ? 0 : b) || 0);
-        out.split.parts = parts;
+        // 自訂金額：沒填的人會分到剩下的錢，直接相加會改變大家的份額。
+        // 先算出合併前每個人實際分到多少，再全部寫成固定金額
+        const sh = recordShares(rec, rec.currency).shares;
+        const np = {};
+        for (const k of Object.keys(rec.split.parts)) { const id = k === from ? to : k; np[id] = (np[id] || 0) + (sh[k] || 0); }
+        out.split = { ...out.split, parts: Object.fromEntries(Object.entries(np).map(([k, v]) => [k, fromMinor(v, rec.currency)])) };
       } else {
         parts[to] = (Number(a) || 0) + (Number(b) || 0);
         out.split.parts = parts;

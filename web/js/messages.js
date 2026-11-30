@@ -65,17 +65,20 @@ export function inviteFlex(ledger, url) {
 export function settleAllText(ledger, members, records, fmtFor) {
   const groups = currencyGroups(records, ledger);
   const blocks = [];
+  const failed = [];
   let count = 0;
   for (const g of groups) {
     const { net } = settlementBalances(g.records, g.currency, ledger.fundEnabled ? ledger.fundCustodian : null);
     let tx = [];
-    try { tx = minTransfers(net); } catch { tx = []; }
+    try { tx = minTransfers(net); } catch (e) { failed.push(`${g.currency}：${e.message}`); continue; }
     if (!tx.length) continue;
     count += tx.length;
     const fmt = (fmtFor && fmtFor(g)) || ((v) => formatMinor(v, g.currency));
     blocks.push((groups.length > 1 ? `【${g.currency}】\n` : '') + tx.map((t) => `・${nameOf(members, t.from)} → ${nameOf(members, t.to)}　${fmt(t.amount)}`).join('\n'));
   }
-  if (!count) return `【${ledger.name}】目前已經結清，不需要轉帳。`;
+  if (failed.length) blocks.push(`⚠️ 以下幣別無法計算，請到網頁查看：\n${failed.join('\n')}`);
+  if (!count && !failed.length) return `【${ledger.name}】目前已經結清，不需要轉帳。`;
+  if (!count) return [`【${ledger.name}】`, ...blocks].join('\n');
   return [`【${ledger.name}】最少 ${count} 筆轉帳即可結清：`, ...blocks].join('\n');
 }
 
@@ -85,7 +88,9 @@ export function settleText(ledger, members, transfers, fmt = (v) => formatMinor(
     ...transfers.map((t) => `・${nameOf(members, t.from)} → ${nameOf(members, t.to)}　${fmt(t.amount)}`)].join('\n');
 }
 
-const csvCell = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+// 項目、備註、成員名稱可能是任何人打的：開頭是 = + - @ 會被 Excel／Google 試算表當成公式執行，前面加 ' 變成純文字
+const noFormula = (v) => (typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
+const csvCell = (v) => { const s = String(noFormula(v) ?? ''); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 const csv = (rows) => rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
 const TYPE = { expense: '支出', transfer: '轉帳', fund_in: '存入公費' };
 
@@ -98,7 +103,7 @@ export function recordsCsv(ledger, members, records, sep = ',') {
     const { total, shares } = recordShares(r, base);
     return [r.date, TYPE[r.type], r.title, r.type === 'expense' ? categoryOf(r.category).name : '', r.amount, r.currency, r.currency === base ? 1 : r.rate, f(total), nameOf(members, r.payerId), ...active.map((id) => (shares[id] ? f(shares[id]) : '')), r.note || ''];
   });
-  return sep === ',' ? csv([head, ...rows]) : [head, ...rows].map((r) => r.map((v) => String(v ?? '').replace(/[\t\n]/g, ' ')).join('\t')).join('\n');
+  return sep === ',' ? csv([head, ...rows]) : [head, ...rows].map((r) => r.map((v) => String(noFormula(v) ?? '').replace(/[\t\r\n]/g, ' ')).join('\t')).join('\n');
 }
 
 export function summaryCsv(ledger, members, records) {

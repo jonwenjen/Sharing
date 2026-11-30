@@ -55,20 +55,28 @@ async function getLedgerRow(env, id) {
 }
 // 以前「各幣別分開結算」時，網頁把外幣紀錄的匯率存成 1（不換匯）；改成合併結算後，¥ 會被當成 NT$ 直接相加。
 // 載入帳本時把這些紀錄補上真實匯率（帳本固定匯率，或消費日匯率）；取不到匯率的下次載入再補
+const REPAIR_MAX_DATES = 6; // 每次載入最多查幾天的匯率，避免一次打太多外部請求
 async function repairRates(env, l) {
-  const { results } = await env.DB.prepare('SELECT id, currency, date FROM records WHERE ledger_id = ? AND currency != ? AND rate = 1').bind(l.id, l.base_currency).all();
+  if (l.archived) return; // 封存（已結清）的帳本不要動
+  const { results } = await env.DB.prepare('SELECT id, currency, date FROM records WHERE ledger_id = ? AND deleted = 0 AND currency != ? AND rate = 1').bind(l.id, l.base_currency).all();
   if (!results.length) return;
   const fixed = JSON.parse(l.fixed_rates || '{}');
   const tables = {};
   const fixes = [];
+  let lookups = 0;
   for (const r of results) {
     let v = Number(fixed[r.currency]) || 0;
     if (!v) {
-      // eslint-disable-next-line no-await-in-loop
-      if (!(r.date in tables)) tables[r.date] = await rates(env, l.base_currency, r.date).catch(() => null);
+      if (!(r.date in tables)) {
+        if (lookups >= REPAIR_MAX_DATES) continue; // 剩下的下次載入再補
+        lookups++;
+        // eslint-disable-next-line no-await-in-loop
+        tables[r.date] = await rates(env, l.base_currency, r.date).catch(() => null);
+        if (!tables[r.date]) lookups = REPAIR_MAX_DATES; // 匯率來源掛了：這次不再重試
+      }
       v = Number(((tables[r.date] || {}).rates || {})[r.currency]) || 0;
     }
-    if (v > 0) fixes.push(env.DB.prepare('UPDATE records SET rate = ? WHERE id = ? AND rate = 1').bind(Number(v.toPrecision(6)), r.id));
+    if (v > 0) fixes.push(env.DB.prepare('UPDATE records SET rate = ? WHERE id = ? AND rate = 1 AND currency = ? AND date = ?').bind(Number(v.toPrecision(6)), r.id, r.currency, r.date));
   }
   if (fixes.length) await env.DB.batch(fixes);
 }
@@ -306,7 +314,7 @@ export async function quickEntry(env, ev, gid) {
   const errs = validateRecord(r);
   if (errs.length) return replyText(env, ev, errs[0]);
   if (ledger.archived) return replyText(env, ev, '帳本已封存，無法新增。');
-  const saved = await insertRecord(env, ledger.id, r, src.userId);
+  const saved = await insertRecord(env, ledger.id, r, src.userId, ev.webhookEventId ? await hex16(ev.webhookEventId) : null);
   const flex = recordFlex('create', saved, ledger, members, liffUrl(env, `?l=${ledger.id}`));
   flex.contents.footer = { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
     { type: 'button', style: 'secondary', height: 'sm', action: { type: 'uri', label: '修改', uri: liffUrl(env, `?l=${ledger.id}&r=${saved.id}`) } },
@@ -321,6 +329,9 @@ export async function undoEntry(env, ev) {
   if (!rec) return replyText(env, ev, '找不到這筆紀錄。');
   if (rec.deleted) return replyText(env, ev, `「${rec.title}」已經取消了。`);
   if (rec.created_by !== (ev.source || {}).userId) return replyText(env, ev, '只有記這筆帳的人可以取消，其他人請到網頁修改。');
+  const l = await env.DB.prepare('SELECT archived, deleted FROM ledgers WHERE id = ?').bind(rec.ledger_id).first();
+  if (!l || l.deleted) return replyText(env, ev, '這本帳本已經刪除了。');
+  if (l.archived) return replyText(env, ev, '帳本已封存，無法取消這筆。');
   await env.DB.prepare('UPDATE records SET deleted = 1, updated_at = ? WHERE id = ?').bind(now(), rid).run();
   await touch(env, rec.ledger_id);
   return replyText(env, ev, `已取消「${rec.title}」。`);
@@ -481,13 +492,13 @@ async function api(req, env, url) {
         myNet[r.id] = net[r.my_member_id] || 0;
       }
     }
-    return results.map((r) => ({ ...ledgerOut(r), memberCount: r.member_count, myMemberId: r.my_member_id, myNet: r.my_member_id ? myNet[r.id] : null, isCreator: r.created_by === user.sub, viaAdmin: admin && !r.has_access }));
+    return results.map((r) => ({ ...ledgerOut(r), inviteCode: null, memberCount: r.member_count, myMemberId: r.my_member_id, myNet: r.my_member_id ? myNet[r.id] : null, isCreator: r.created_by === user.sub, viaAdmin: admin && !r.has_access }));
   }
   if (seg[0] === 'groups' && seg[2] === 'ledgers' && m === 'GET') {
     if (!(await isGroupMember(env, decodeURIComponent(seg[1]), user.sub))) return [];
     const { results } = await env.DB.prepare(`SELECT l.*, (SELECT COUNT(*) FROM members x WHERE x.ledger_id = l.id AND x.active = 1) AS member_count FROM ledgers l WHERE l.group_id = ? AND l.deleted = 0 ORDER BY l.archived, l.updated_at DESC`).bind(decodeURIComponent(seg[1])).all();
     await decorate(env, results);
-    return results.map((r) => ({ ...ledgerOut(r), memberCount: r.member_count, isCreator: r.created_by === user.sub }));
+    return results.map((r) => ({ ...ledgerOut(r), inviteCode: null, memberCount: r.member_count, isCreator: r.created_by === user.sub }));
   }
   if (p === '/api/ledgers' && m === 'POST') {
     const name = String(body.name || '').trim().slice(0, 40);
@@ -519,6 +530,8 @@ async function api(req, env, url) {
       const [row] = await decorate(env, [await getLedgerRow(env, lid)]);
       data.ledger = ledgerOut(row);
       data.viewer = { isAdmin: isAdmin(env, user.sub), isCreator: row.created_by === user.sub };
+      const bound = data.members.some((x) => x.lineUserId === user.sub);
+      if (!bound && !data.viewer.isCreator && !data.viewer.isAdmin) data.ledger.inviteCode = null;
       return data;
     }
     if (seg[2] === 'invite' && seg[3] === 'reset' && m === 'POST') {
@@ -538,7 +551,10 @@ async function api(req, env, url) {
         f.base_currency = body.baseCurrency;
       }
       for (const [k, col] of [['fundEnabled', 'fund_enabled'], ['shareDefault', 'share_default'], ['archived', 'archived'], ['mergeCurrencies', 'merge_currencies']]) if (body[k] != null) f[col] = body[k] ? 1 : 0;
-      if (body.fundCustodian !== undefined) f.fund_custodian = body.fundCustodian || null;
+      if (body.fundCustodian !== undefined) {
+        if (body.fundCustodian && !(await env.DB.prepare('SELECT 1 FROM members WHERE id = ? AND ledger_id = ? AND active = 1').bind(String(body.fundCustodian), lid).first())) throw new HttpError(400, '公費保管人必須是這本帳本的成員');
+        f.fund_custodian = body.fundCustodian || null;
+      }
       if (body.groupId !== undefined) {
         const isMember = l.created_by === user.sub || (await env.DB.prepare('SELECT 1 FROM members WHERE ledger_id = ? AND line_user_id = ?').bind(lid, user.sub).first());
         if (!isMember) throw new HttpError(403, '只有帳本成員可以變更連結的群組');
@@ -687,6 +703,9 @@ async function api(req, env, url) {
     const l = await getLedgerRow(env, rec.ledger_id);
     await ensureAccess(env, l, user);
     assertWritable(l);
+    const { results: ms } = await env.DB.prepare('SELECT id FROM members WHERE ledger_id = ?').bind(l.id).all();
+    const valid = new Set(ms.map((x) => x.id).concat('__fund'));
+    if ([rec.payer_id, ...Object.keys(JSON.parse(rec.split).parts || {})].some((x) => !valid.has(x))) throw new HttpError(409, '這筆紀錄用到的成員已經被移除，無法復原');
     await env.DB.prepare('UPDATE records SET deleted = 0, updated_at = ? WHERE id = ?').bind(now(), rec.id).run();
     await touch(env, rec.ledger_id);
     return recordOut(await env.DB.prepare('SELECT * FROM records WHERE id = ?').bind(rec.id).first());
@@ -727,6 +746,7 @@ async function insertRecord(env, lid, r, sub, key = null) {
   await touch(env, lid);
   return recordOut(row);
 }
+const hex16 = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(s))))].slice(0, 8).map((x) => x.toString(16).padStart(2, '0')).join('');
 const touch = (env, lid) => env.DB.prepare('UPDATE ledgers SET updated_at = ? WHERE id = ?').bind(now(), lid).run();
 
 // 自動補齊舊版資料庫缺少的欄位（每個執行個體只檢查一次，免手動 migrate）

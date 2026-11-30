@@ -468,3 +468,42 @@ test('分開結算時存成匯率 1 的日幣紀錄：改成合併結算後要�
   assert.equal(g2.records.find((r) => r.title === '水籤').rate, 0.25);
   assert.ok(Math.abs(g2.records.find((r) => r.title === '五平餅').rate - 1 / 4.7) < 1e-4, '已經補過的不再改');
 });
+
+test('後端審查修正：保管人、邀請碼、復原、封存、LINE 重送與取消', async () => {
+  // 公費保管人必須是這本帳本的成員
+  assert.equal((await call('robin', 'PATCH', `/api/ledgers/${L}`, { fundCustodian: 'not-a-member' })).status, 400);
+  // 邀請碼只給建立者和已綁定的成員；只靠群組進來的人拿不到（退出群組後不能用邀請碼回來）
+  const mk = await call('robin', 'POST', '/api/ledgers', { name: '群組帳本', baseCurrency: 'TWD', groupId: 'Cgroup1', members: ['Robin', 'Mimi'], claimFirst: true });
+  const gl = mk.data.id;
+  const own = await call('robin', 'GET', `/api/ledgers/${gl}`);
+  assert.ok(own.data.ledger.inviteCode);
+  const viaGroup = await call('mimi', 'GET', `/api/ledgers/${gl}`);
+  assert.equal(viaGroup.status, 200);
+  assert.equal(viaGroup.data.ledger.inviteCode, null);
+  assert.ok((await call('mimi', 'GET', '/api/groups/Cgroup1/ledgers')).data.every((l) => l.inviteCode === null));
+  assert.ok((await call('mimi', 'GET', '/api/me/ledgers')).data.every((l) => l.inviteCode === null));
+  // 紀錄用到的成員被移除後不能復原
+  const ms = Object.fromEntries(own.data.members.map((m) => [m.name, m.id]));
+  const r = await call('robin', 'POST', `/api/ledgers/${gl}/records`, { type: 'expense', title: '要刪的', amount: 100, currency: 'TWD', payerId: ms.Mimi, split: { mode: 'equal', parts: { [ms.Mimi]: true, [ms.Robin]: true } }, date: '2026-12-01' });
+  await call('robin', 'DELETE', `/api/records/${r.data.id}`);
+  assert.equal((await call('robin', 'DELETE', `/api/members/${ms.Mimi}`)).status, 200);
+  const back = await call('robin', 'POST', `/api/records/${r.data.id}/restore`);
+  assert.equal(back.status, 409);
+  // LINE 重送同一則訊息（同一個 webhookEventId）只記一次
+  const ev = { ...msg('+321 重送測試', 'robin'), webhookEventId: '01HZZZTESTEVENT' };
+  await hook([ev]); await hook([ev]);
+  const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM records WHERE title = '重送測試'").first();
+  assert.equal(cnt.n, 1);
+  // 封存的帳本：LINE「取消這筆」不能刪；看帳本也不會去改匯率
+  const rec = await env.DB.prepare("SELECT id, ledger_id FROM records WHERE title = '重送測試'").first();
+  await call('robin', 'POST', `/api/ledgers/${rec.ledger_id}/records`, { type: 'expense', title: '封存前日幣', amount: 1000, currency: 'JPY', rate: 1, payerId: ms.Robin, split: { mode: 'equal', parts: { [ms.Robin]: true } }, date: '2026-12-01' });
+  await env.DB.prepare("UPDATE records SET rate = 1 WHERE title = '封存前日幣'").run();
+  await call('robin', 'PATCH', `/api/ledgers/${rec.ledger_id}`, { archived: 1 });
+  sent.length = 0;
+  await hook([{ type: 'postback', replyToken: 'rp', postback: { data: `undo:${rec.id}` }, source: { type: 'group', groupId: 'Cgroup1', userId: 'robin' } }]);
+  assert.match(sent.at(-1).body.messages[0].text, /封存/);
+  assert.equal((await env.DB.prepare('SELECT deleted FROM records WHERE id = ?').bind(rec.id).first()).deleted, 0);
+  await call('robin', 'GET', `/api/ledgers/${rec.ledger_id}`);
+  assert.equal((await env.DB.prepare("SELECT rate FROM records WHERE title = '封存前日幣'").first()).rate, 1, '封存的帳本不要動');
+  await call('robin', 'PATCH', `/api/ledgers/${rec.ledger_id}`, { archived: 0 });
+});

@@ -496,7 +496,7 @@ function settleGroup({ net, fundUnassigned, currency, records }) {
       h('div', {}, h('span', { class: 't-label' }, '公費餘額'), h('strong', {}, formatMinor(fundCash(records, b), b))),
       h('p', {}, S.ledger.fundCustodian ? `由 ${memberName(S.ledger.fundCustodian)} 保管，結算時已併入他的帳。` : '尚未指定保管人，請到「成員」設定。')));
   }
-  if (fundUnassigned) out.push(h('p', { class: 'warn' }, `公費有 ${formatMinor(fundUnassigned, b)} 尚未指定保管人，結算結果暫不含這筆。`));
+  if (fundUnassigned) out.push(h('p', { class: 'warn' }, `公費還有 ${formatMinor(Math.abs(fundUnassigned), b)} 沒有指定保管人，下面先把「公費」當成一方列出轉帳；到「成員」指定保管人後會併入他的帳。`));
   if (!transfers.length) {
     out.push(h('div', { class: 'empty done' }, emptyArt(), h('p', { class: 'big' }, '已經結清'), h('p', { class: 'hint' }, '目前沒有人需要轉帳。')));
     return out;

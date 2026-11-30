@@ -31,3 +31,14 @@ test('「+1」～「+5」是報名、附和，不記帳', () => {
   assert.equal(parseQuickEntry('+15 飲料').amount, 15);
   assert.equal(parseQuickEntry('+１２００ 晚餐').amount, 1200, '全形數字也看得懂');
 });
+
+test('全形標點與英文字母（注音輸入法）也看得懂；「+1 lol」不是幣別', () => {
+  assert.equal(parseQuickEntry('+12，000 拉麵').amount, 12000);
+  assert.equal(parseQuickEntry('+1，200 晚餐').amount, 1200);
+  assert.equal(parseQuickEntry('+1200．5 晚餐').amount, 1200.5);
+  assert.equal(parseQuickEntry('+3000 ＪＰＹ 拉麵').currency, 'JPY');
+  assert.equal(parseQuickEntry('+ＮＴ$300 x').currency, 'TWD');
+  assert.equal(parseQuickEntry('＋500　飲料　＠米米').mentions[0], '米米');
+  for (const t of ['+1 lol', '+2 too', '+1 Amy 也要']) assert.equal(parseQuickEntry(t), null, t);
+  assert.equal(parseQuickEntry('+3 jpy').currency, 'JPY');
+});

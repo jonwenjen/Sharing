@@ -155,7 +155,14 @@ test('合併成員：金額不變、自己轉給自己的轉帳會被移除', as
   assert.equal(after.a, before.a + before.a2);
   // 自訂金額相加（含留空）
   const r2 = rec({ amount: 1000, payerId: 'b', split: { mode: 'amount', fill: 'blank', parts: { a: 300, a2: 200, b: '' } } });
-  assert.deepEqual(mergeMemberInRecord(r2, 'a2', 'a').rec.split.parts, { a: 500, b: '' });
+  assert.deepEqual(rs(mergeMemberInRecord(r2, 'a2', 'a').rec, 'TWD').shares, { a: 500, b: 500 });
+  // 自訂金額有留空的人：被合併的人原本分到的剩餘金額要跟著過去，其他人的份額不變
+  for (const [amount, parts, fill] of [[90, { a2: '', a: '', c: '' }, 'blank'], [100, { a2: '', a: 30, c: '' }, 'blank'], [100, { a2: '', a: 30, c: '' }, 'all']]) {
+    const r = rec({ amount, payerId: 'c', split: { mode: 'amount', fill, parts } });
+    const b4 = rs(r, 'TWD').shares;
+    const af = rs(mergeMemberInRecord(r, 'a2', 'a').rec, 'TWD').shares;
+    assert.deepEqual(af, { a: b4.a + b4.a2, c: b4.c }, JSON.stringify({ parts, fill, b4, af }));
+  }
   // 份數相加
   const r3 = rec({ amount: 900, payerId: 'b', split: { mode: 'shares', parts: { a: 1, a2: 2, b: 3 } } });
   assert.deepEqual(mergeMemberInRecord(r3, 'a2', 'a').rec.split.parts, { a: 3, b: 3 });
@@ -188,4 +195,34 @@ test('存入公費：多人各自平分後的份額加總要等於總金額', as
   const shares = allocate(1000, { a: 1, b: 1, c: 1 });
   assert.equal(Object.values(shares).reduce((s, v) => s + v, 0), 1000);
   assert.deepEqual(Object.values(shares).sort(), [333, 333, 334]);
+});
+
+test('公費沒有保管人：公費當成一方，算得出轉帳，LINE 不會誤說已結清', async () => {
+  const { minTransfers } = await import('../web/js/settle.js');
+  const { settleAllText } = await import('../web/js/messages.js');
+  const recs = [
+    { type: 'fund_in', amount: 3000, currency: 'TWD', rate: 1, payerId: 'A', split: { mode: 'equal', parts: { [FUND_ID]: true } } },
+    { type: 'expense', amount: 1000, currency: 'TWD', rate: 1, payerId: FUND_ID, split: { mode: 'equal', parts: { A: true, B: true } } },
+  ];
+  const s = settlementBalances(recs, 'TWD', null);
+  assert.equal(Object.values(s.net).reduce((a, b) => a + b, 0), 0);
+  assert.deepEqual(minTransfers(s.net).map((t) => `${t.from}>${t.to}:${t.amount}`).sort(), ['B>A:500', `${FUND_ID}>A:2000`].sort());
+  const text = settleAllText({ name: 'L', baseCurrency: 'TWD', mergeCurrencies: 1, fundEnabled: 0 }, [{ id: 'A', name: 'A' }, { id: 'B', name: 'B' }], recs);
+  assert.match(text, /公費 → A/);
+  assert.doesNotMatch(text, /已經結清/);
+});
+
+test('匯出 CSV／表格：開頭是 = + - @ 的文字不會變成試算表公式，數字照常', async () => {
+  const { recordsCsv, summaryCsv } = await import('../web/js/messages.js');
+  const members = [{ id: 'a', name: '=1+1' }, { id: 'b', name: 'B' }];
+  const recs = [{ type: 'expense', title: '=HYPERLINK("http://x","click")', category: 'food', amount: 100, currency: 'TWD', rate: 1, payerId: 'a', split: { mode: 'equal', parts: { a: true, b: true } }, date: '2026-12-01', note: '@note\rline' }];
+  const csv = recordsCsv({ baseCurrency: 'TWD' }, members, recs);
+  assert.ok(!/(^|,)=/.test(csv.replace(/"[^"]*"/g, (q) => q.replace(/,/g, ''))), csv);
+  assert.match(csv, /"'=HYPERLINK/);
+  assert.match(csv, /'=1\+1 分攤/);
+  assert.match(csv, /"'@note\rline"/);
+  const tsv = recordsCsv({ baseCurrency: 'TWD' }, members, recs, '\t');
+  assert.ok(tsv.split('\n').every((row) => row.split('\t').every((c) => !/^[=+@]/.test(c))), tsv);
+  const sum = summaryCsv({ name: 'L', baseCurrency: 'TWD', mergeCurrencies: 1 }, members, recs);
+  assert.match(sum, /,-50(\r|\n|$)/, '負數淨額維持數字');
 });
