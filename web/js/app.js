@@ -12,7 +12,7 @@ import { fingerSetup } from './fingerui.js';
 import { foodSetup } from './foodwheel.js';
 import { recordFlex, inviteFlex, settleAllText, recordsCsv, summaryCsv, describeRecord } from './messages.js';
 
-const S = { ledger: null, members: [], records: [], meId: null, tab: 'list', rates: {}, scope: 'all', cur: null, groupId: null, filter: { kind: 'all', cat: null, date: null }, flash: null };
+const S = { ledger: null, members: [], records: [], meId: null, tab: 'list', rates: {}, scope: 'all', cur: null, groupId: null, filter: { kind: 'all', cat: null, date: null, q: '' }, flash: null };
 // C4：記住最近開啟的帳本（只存在這支手機）
 const RECENT_KEY = () => `sharing-recent-${line.profile ? line.profile.userId : ''}`;
 const recentMap = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY())) || {}; } catch { return {}; } };
@@ -204,6 +204,10 @@ function helpSheet() {
       '遊戲畫面右上角的喇叭可以關掉音效（震動照舊），設定會記在這支手機。',
       'iPhone 開著靜音模式也會有聲音（玩的時候其他 App 的音樂會暫停）；不想出聲就按喇叭關掉。震動需要 iOS 18 以上。',
     ]),
+    sec('搜尋明細', [
+      '明細最上面的搜尋框可以找項目名稱、備註、分類、人名（付款或分攤的人）、金額（<code>2000</code>、<code>2,000</code>、<code>¥2000</code> 都行）、日期（<code>11/24</code>、<code>11月24日</code>）。',
+      '打好幾個字用空白隔開，會找全部都符合的紀錄，例如 <code>米米 拉麵</code>；也可以跟下面的篩選一起用。',
+    ]),
     sec('記帳小技巧', [
       '金額可以直接輸入算式，例如 <code>1200+350</code>，旁邊的「+」鍵可以快速加上另一筆。',
       '項目名稱打「晚餐」「咖啡」等字，分類會自動幫你選好。',
@@ -261,7 +265,7 @@ async function openLedger(id, { keepScroll = false, join = null } = {}) {
   let data = null;
   if (!keepScroll) {
     mount(app, h('header', { class: 'top' }, h('button', { class: 'icon-btn', 'aria-label': '回帳本列表', onclick: home }, icon('back')), h('h1', { class: 'top-title' }, '')), h('main', { class: 'ledger' }, skeleton()));
-    if (!S.ledger || S.ledger.id !== id) { S.filter = { kind: 'all', cat: null, date: null }; S.cur = null; }
+    if (!S.ledger || S.ledger.id !== id) { S.filter = { kind: 'all', cat: null, date: null, q: '' }; S.cur = null; }
   }
   busy(true);
   try { data = await store.getLedger(id, join); }
@@ -378,11 +382,22 @@ function renderLedger() {
 }
 
 // ---- 明細 ----
+// 搜尋用：全形轉半形、不分大小寫
+const normQ = (t) => String(t || '').normalize('NFKC').toLowerCase();
+/** 一筆紀錄可以被搜尋到的文字：項目、備註、分類、付款人、分攤的人、金額、幣別、日期 */
+function searchText(r) {
+  const ids = Object.keys((r.split && r.split.parts) || {});
+  const m = Number(r.date.slice(5, 7)), d = Number(r.date.slice(8));
+  return normQ([r.title, r.note, r.type === 'expense' ? categoryOf(r.category).name : r.type === 'transfer' ? '轉帳' : '存入公費',
+    memberName(r.payerId), ...ids.map(memberName), r.amount, formatMoney(Number(r.amount), r.currency), r.currency,
+    `${m}/${d}`, `${m}月${d}日`, r.date].join(' '));
+}
+
 function listTab() {
   if (!S.records.length) return h('div', { class: 'empty' }, emptyArt(), h('p', {}, '還沒有任何紀錄。'), h('p', { class: 'hint' }, '按右下角「記一筆」，誰先付、幾個人分，一次填好。'));
   const b = base();
   const f = S.filter;
-  const setF = (patch) => { S.filter = { ...f, ...patch }; renderLedger(); };
+  const setF = (patch) => { S.filter = { ...S.filter, ...patch }; renderLedger(); };
   const cats = [...new Set(S.records.filter((r) => r.type === 'expense').map((r) => r.category))];
   const chip = (label, on, onclick) => h('button', { class: `chip ${on ? 'on' : ''}`, 'aria-pressed': String(!!on), onclick }, label);
   const bar = h('div', { class: 'chips filters', role: 'group', 'aria-label': '篩選' },
@@ -398,31 +413,57 @@ function listTab() {
     if (f.kind === 'mine') return r.payerId === S.meId || !!recordShares(r, b).shares[S.meId];
     return true;
   };
-  const list = S.records.filter(keep);
-  if (!list.length) return [bar, h('div', { class: 'empty' }, h('p', {}, '沒有符合篩選的紀錄。'), h('button', { class: 'link', onclick: () => setF({ kind: 'all', cat: null, date: null }) }, '清除篩選'))];
+  // 搜尋框：打字時只更新下面的結果，輸入框不重畫，手機鍵盤才不會一直收起來
+  const results = h('div', { class: 'search-results' });
+  const clearBtn = h('button', { class: 'search-clear', type: 'button', 'aria-label': '清除搜尋', onclick: () => { input.value = ''; S.filter.q = ''; drawResults(); input.focus(); } }, icon('x', 16));
+  const input = h('input', { class: 'input search-input', type: 'search', enterkeyhint: 'search', placeholder: '搜尋項目、人名、金額、日期', value: f.q || '', 'aria-label': '搜尋明細', autocomplete: 'off',
+    oninput: () => { S.filter.q = input.value; drawResults(); },
+    onkeydown: (e) => { if (e.key === 'Enter') input.blur(); } });
+  const search = h('div', { class: 'search-box' }, h('span', { class: 'search-ic', 'aria-hidden': 'true' }, '🔍'), input, clearBtn);
   const flash = S.flash; S.flash = null;
-  const sorted = [...list].sort((x, y) => (x.date === y.date ? y.createdAt - x.createdAt : x.date < y.date ? 1 : -1));
-  const groups = {};
-  sorted.forEach((r) => (groups[r.date] = groups[r.date] || []).push(r));
-  const wd = '日一二三四五六';
-  return [bar, ...Object.entries(groups).map(([date, rs]) => {
-    const d = new Date(date + 'T00:00:00');
-    return h('section', { class: 'day' },
-      h('h3', { class: 'day-head' }, `${d.getMonth() + 1} 月 ${d.getDate()} 日（${wd[d.getDay()]}）`),
-      h('ul', { class: 'rec-list' }, rs.map((r) => {
-        const ec = merged() ? b : r.currency;
-        const { total, shares } = recordShares(r, ec);
-        const effect = S.meId ? (r.payerId === S.meId ? total : 0) - (shares[S.meId] || 0) : 0;
-        const glyph = r.type === 'expense' ? categoryOf(r.category).icon : r.type === 'transfer' ? '⇄' : '🏦';
-        return h('li', {}, h('button', { class: `rec ${r.id === flash ? 'flash' : ''}`, onclick: () => editor(r) },
-          h('span', { class: `rec-ic t-${r.type}` }, glyph),
-          h('span', { class: 'rec-main' }, h('strong', {}, r.title || describeRecord(r, S.members)), h('small', {}, describeRecord(r, S.members))),
-          h('span', { class: 'rec-amt' },
-            h('strong', {}, formatMoney(Number(r.amount), r.currency)),
-            r.currency !== b ? h('small', { class: 'conv', 'data-rid': r.id }, convText(r, b)) : null,
-            effect ? h('small', { class: effect > 0 ? 'pos' : 'neg' }, `你 ${formatMinor(effect, ec, { sign: true })}`) : null)));
-      })));
-  })];
+  function drawResults() {
+    const terms = normQ(S.filter.q).split(/\s+/).filter(Boolean).map((t) => (/^[\d,.]+$/.test(t) ? t.replace(/,/g, '') : t));
+    clearBtn.hidden = !terms.length;
+    const list = S.records.filter(keep).filter((r) => {
+      if (!terms.length) return true;
+      const text = searchText(r);
+      const plain = text.replace(/,/g, '');
+      return terms.every((t) => text.includes(t) || plain.includes(t));
+    });
+    if (!list.length) {
+      const any = f.kind !== 'all' || f.cat || f.date;
+      return mount(results, h('div', { class: 'empty' },
+        h('p', {}, terms.length ? `找不到「${S.filter.q.trim()}」${any ? '（含上面的篩選）' : ''}` : '沒有符合篩選的紀錄。'),
+        h('button', { class: 'link', onclick: () => { S.filter.q = ''; setF({ kind: 'all', cat: null, date: null }); } }, terms.length ? '清除搜尋和篩選' : '清除篩選')));
+    }
+    mount(results, terms.length ? h('p', { class: 'hint search-count', role: 'status' }, `找到 ${list.length} 筆`) : null, dayGroups(list));
+  }
+  function dayGroups(list) {
+    const sorted = [...list].sort((x, y) => (x.date === y.date ? y.createdAt - x.createdAt : x.date < y.date ? 1 : -1));
+    const groups = {};
+    sorted.forEach((r) => (groups[r.date] = groups[r.date] || []).push(r));
+    const wd = '日一二三四五六';
+    return Object.entries(groups).map(([date, rs]) => {
+      const d = new Date(date + 'T00:00:00');
+      return h('section', { class: 'day' },
+        h('h3', { class: 'day-head' }, `${d.getMonth() + 1} 月 ${d.getDate()} 日（${wd[d.getDay()]}）`),
+        h('ul', { class: 'rec-list' }, rs.map((r) => {
+          const ec = merged() ? b : r.currency;
+          const { total, shares } = recordShares(r, ec);
+          const effect = S.meId ? (r.payerId === S.meId ? total : 0) - (shares[S.meId] || 0) : 0;
+          const glyph = r.type === 'expense' ? categoryOf(r.category).icon : r.type === 'transfer' ? '⇄' : '🏦';
+          return h('li', {}, h('button', { class: `rec ${r.id === flash ? 'flash' : ''}`, onclick: () => editor(r) },
+            h('span', { class: `rec-ic t-${r.type}` }, glyph),
+            h('span', { class: 'rec-main' }, h('strong', {}, r.title || describeRecord(r, S.members)), h('small', {}, describeRecord(r, S.members))),
+            h('span', { class: 'rec-amt' },
+              h('strong', {}, formatMoney(Number(r.amount), r.currency)),
+              r.currency !== b ? h('small', { class: 'conv', 'data-rid': r.id }, convText(r, b)) : null,
+              effect ? h('small', { class: effect > 0 ? 'pos' : 'neg' }, `你 ${formatMinor(effect, ec, { sign: true })}`) : null)));
+        })));
+    });
+    }
+  drawResults();
+  return [search, bar, results];
 }
 
 // ---- 結算 ----
