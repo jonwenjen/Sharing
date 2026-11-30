@@ -161,7 +161,12 @@ const demo = {
     db.members = db.members.filter((x) => x.id !== mid);
     return { removed: true };
   }),
-  addRecord: (lid, r) => mutate((db) => { const x = { ...r, id: uid(), ledgerId: lid, createdBy: me(), createdAt: now(), updatedAt: now() }; db.records.push(x); return x; }),
+  addRecord: (lid, r) => mutate((db) => {
+    const prev = r.id && db.records.find((x) => x.id === r.id && x.ledgerId === lid);
+    if (prev) return prev; // 同一個編號重送：只留第一筆
+    const x = { ...r, id: r.id && !db.records.some((y) => y.id === r.id) ? r.id : uid(), ledgerId: lid, createdBy: me(), createdAt: now(), updatedAt: now() };
+    db.records.push(x); return x;
+  }),
   updateRecord: (rid, p) => mutate((db) => Object.assign(db.records.find((r) => r.id === rid), p, { updatedAt: now() })),
   deleteRecord: (rid) => mutate((db) => { db.records.find((r) => r.id === rid).deleted = 1; return { ok: true }; }),
   ladder: (lid, p) => wait({ id: uid(), ...runLadder(p) }),

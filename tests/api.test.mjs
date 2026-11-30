@@ -408,3 +408,33 @@ test('爬梯子：後端產生結果、只有成員能分享、同一次只能�
   assert.match(sent.at(-1).body.messages[0].text, /爬梯子：命運/);
   assert.equal((await call('robin', 'POST', `/api/ladders/${r.data.id}/share`)).status, 409);
 });
+
+test('網路慢被按好幾次：同一個編號只留第一筆', async () => {
+  const mk = await call('robin', 'POST', '/api/ledgers', { name: '重複測試', baseCurrency: 'TWD', members: ['Robin', '小安'], claimFirst: true });
+  const lid = mk.data.id;
+  const ms = (await call('robin', 'GET', `/api/ledgers/${lid}`)).data.members;
+  const body = (amount, id) => ({ id, type: 'expense', title: '晚餐', category: 'food', amount, currency: 'JPY', rate: 0.2, payerId: ms[0].id, split: { mode: 'equal', parts: Object.fromEntries(ms.map((m) => [m.id, true])) }, date: '2026-12-01' });
+  const key = 'a1b2c3d4e5f60718';
+  const first = await call('robin', 'POST', `/api/ledgers/${lid}/records`, body(500, key));
+  assert.equal(first.status, 200);
+  assert.equal(first.data.id, key);
+  // 同一個編號再送（例如第二次點擊）：回傳第一筆，不會新增，內容也維持第一筆
+  const again = await call('robin', 'POST', `/api/ledgers/${lid}/records`, body(999, key));
+  assert.equal(again.status, 200);
+  assert.equal(again.data.id, key);
+  assert.equal(again.data.amount, 500);
+  // 幾乎同時送出兩次
+  const k2 = '0f0e0d0c0b0a0908';
+  const [x, y] = await Promise.all([call('robin', 'POST', `/api/ledgers/${lid}/records`, body(300, k2)), call('robin', 'POST', `/api/ledgers/${lid}/records`, body(300, k2))]);
+  assert.equal(x.data.id, k2); assert.equal(y.data.id, k2);
+  const recs = (await call('robin', 'GET', `/api/ledgers/${lid}`)).data.records;
+  assert.equal(recs.length, 2, JSON.stringify(recs.map((r) => r.id)));
+  // 別本帳本已經用過的編號：不能拿來覆蓋，改給新編號
+  const other = await call('robin', 'POST', `/api/ledgers/${L}/records`, { ...body(100, key), payerId: M.Robin.id, split: { mode: 'equal', parts: { [M.Robin.id]: true } } });
+  assert.equal(other.status, 200);
+  assert.notEqual(other.data.id, key);
+  // 格式不對的編號直接忽略
+  const weird = await call('robin', 'POST', `/api/ledgers/${lid}/records`, body(50, "x' OR 1=1"));
+  assert.equal(weird.status, 200);
+  assert.match(weird.data.id, /^[0-9a-f]{16}$/);
+});

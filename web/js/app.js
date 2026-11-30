@@ -795,6 +795,12 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
   if (r.type === 'fund_in') r.split = editing ? { mode: 'equal', parts: { [FUND_ID]: true } } : { mode: 'equal', parts: Object.fromEntries(members.map((m) => [m.id, true])) };
   const box = h('div', { class: 'form editor' });
   const shareBox = shareToggle();
+  // 這次「記一筆」的編號：網路慢時就算被按了好幾次，後端也只會留第一筆
+  const newKey = () => [...crypto.getRandomValues(new Uint8Array(8))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  const recKey = newKey();
+  let saving = false;
+  const saveBtn = h('button', { class: 'btn primary block', onclick: () => saveIt() }, editing ? '儲存修改' : '記下這筆');
+  const lockSave = (on) => { saving = on; saveBtn.disabled = on; saveBtn.textContent = on ? '儲存中…' : editing ? '儲存修改' : '記下這筆'; };
 
   // 金額可以輸入算式，例如 1200+350
   const calc = h('small', { class: 'calc-hint', 'aria-live': 'polite' });
@@ -899,7 +905,9 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
       if (k === 'amount') r.split.fill = 'all'; else delete r.split.fill;
       drawSplit();
     } }, label)));
-    const preview = Number(r.amount) > 0 && (r.currency === b || Number(r.rate) > 0) ? recordShares(r, b).shares : {};
+    // 每人金額用輸入的幣別顯示（例如輸入 JPY 就顯示 ¥）
+    const sharesIn = () => (Number(r.amount) > 0 ? recordShares({ ...r, rate: 1 }, r.currency).shares : {});
+    const preview = sharesIn();
     const rows = members.map((m) => {
       const on = mode === 'equal' ? !!parts[m.id] : m.id in parts;
       const check = h('input', { type: 'checkbox', checked: on, 'aria-label': `${m.name} 參與分攤`, onchange: () => {
@@ -908,7 +916,7 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
       } });
       const val = mode === 'equal' ? null : h('input', { class: 'input mini', inputmode: 'decimal', value: on ? parts[m.id] : '', disabled: !on, placeholder: mode === 'amount' && on ? (fill === 'all' ? '0' : '平分') : '', 'aria-label': `${m.name} ${mode === 'amount' ? '金額' : '份數'}`,
         oninput: (e) => { parts[m.id] = e.target.value; drawSum(); updatePreview(); } });
-      const pv = h('span', { class: 'split-pv', 'data-id': m.id }, preview[m.id] ? formatMinor(preview[m.id], b) : '');
+      const pv = h('span', { class: 'split-pv', 'data-id': m.id }, preview[m.id] ? formatMinor(preview[m.id], r.currency) : '');
       return h('label', { class: `split-row ${on ? '' : 'off'}` }, check, avatar(m, 26), h('span', { class: 'grow' }, m.name), val, pv);
     });
     const sum = h('p', { class: 'hint split-sum' });
@@ -927,9 +935,8 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
       sum.classList.toggle('neg', !!x.error);
     };
     const updatePreview = () => {
-      const ok = Number(r.amount) > 0 && (r.currency === b || Number(r.rate) > 0);
-      const pv = ok ? recordShares(r, b).shares : {};
-      splitBox.querySelectorAll('.split-pv').forEach((el) => (el.textContent = pv[el.dataset.id] ? formatMinor(pv[el.dataset.id], b) : ''));
+      const pv = sharesIn();
+      splitBox.querySelectorAll('.split-pv').forEach((el) => (el.textContent = pv[el.dataset.id] ? formatMinor(pv[el.dataset.id], r.currency) : ''));
     };
     drawSum();
     const allOn = members.every((m) => (mode === 'equal' ? parts[m.id] : m.id in parts));
@@ -975,7 +982,7 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
       r.type === 'transfer' ? h('div', {}, h('span', { class: 'field-label' }, '轉給誰'), personChips(toId, (id) => { r.split.parts = { [id]: r.amount || 0 }; draw(); }, { exclude: r.payerId })) : null,
       splitBox,
       moreBox(),
-      h('button', { class: 'btn primary block', onclick: saveIt }, editing ? '儲存修改' : '記下這筆'),
+      saveBtn,
       editing && r.type === 'expense' ? h('button', { class: 'btn ghost block', onclick: () => { close(); editor(null, null, { copyOf: rec }); } }, icon('copy', 18), '複製成新的一筆（日期改成今天）') : null,
       editing ? h('button', { class: 'btn text-danger block', onclick: deleteIt }, icon('trash', 18), '刪除這筆') : null);
     drawSplit();
@@ -983,13 +990,17 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
   }
 
   async function saveIt() {
+    if (saving) return;
     if (r.type === 'transfer') { const to = Object.keys(r.split.parts)[0]; if (to) r.split = { mode: 'amount', parts: { [to]: Number(r.amount) } }; }
     if (!editing && r.type === 'fund_in') return saveFundIn();
     const out = { type: r.type, title: r.title.trim() || (r.type === 'fund_in' ? '存入公費' : r.type === 'transfer' ? '轉帳' : categoryOf(r.category).name), category: r.category, amount: Number(r.amount), currency: r.currency, rate: r.currency === b ? 1 : Number(r.rate), payerId: r.payerId, split: r.split, date: r.date || today(), note: r.note || '' };
     const errs = validateRecord(out);
     if (out.currency !== b && !(out.rate > 0)) errs.push('請輸入匯率');
     if (errs.length) return toast(errs[0], 'err');
-    const saved = await run(() => (editing ? store.updateRecord(rec.id, out) : store.addRecord(S.ledger.id, out)), editing ? '已儲存修改' : '已記下');
+    lockSave(true);
+    let saved;
+    try { saved = await run(() => (editing ? store.updateRecord(rec.id, out) : store.addRecord(S.ledger.id, { ...out, id: recKey })), editing ? '已儲存修改' : '已記下'); }
+    catch { lockSave(false); return; }
     if (!editing && out.type === 'expense') saveLast({ payerId: out.payerId, currency: out.currency, parts: out.split.mode === 'equal' ? Object.keys(out.split.parts).filter((k) => out.split.parts[k]) : null });
     close();
     if (shareBox.on()) await shareRecord(editing ? 'update' : 'create', { ...out, ...saved });
@@ -1005,10 +1016,13 @@ function editor(rec, presetType, { copyOf = null, preset = null } = {}) {
     const minorTotal = Math.round(Number(r.amount) * 10 ** decimalsOf(r.currency));
     const shareMinor = allocate(minorTotal, Object.fromEntries(depIds.map((id) => [id, 1])));
     let saved;
-    for (const id of depIds) {
+    lockSave(true);
+    for (const [i, id] of depIds.entries()) {
       const out = { type: 'fund_in', title: '存入公費', category: r.category, amount: fromMinor(shareMinor[id] || 0, r.currency), currency: r.currency, rate: r.currency === b ? 1 : Number(r.rate), payerId: id, split: { mode: 'equal', parts: { [FUND_ID]: true } }, date: r.date || today(), note: r.note || '' };
       // eslint-disable-next-line no-await-in-loop
-      saved = await run(() => store.addRecord(S.ledger.id, out));
+      // 每位存入人一個固定編號（recKey 最後兩碼換成序號），重送也不會多記
+      try { saved = await run(() => store.addRecord(S.ledger.id, { ...out, id: recKey.slice(0, 14) + i.toString(16).padStart(2, '0') })); }
+      catch { lockSave(false); return; }
     }
     close();
     toast(depIds.length > 1 ? `已記下：${depIds.length} 人共存入 ${formatMoney(Number(r.amount), r.currency)}` : '已記下');

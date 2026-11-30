@@ -555,7 +555,7 @@ async function api(req, env, url) {
     if (seg[2] === 'records' && m === 'POST') {
       const { r, l } = await cleanRecord(env, lid, body);
       assertWritable(l);
-      return insertRecord(env, lid, r, user.sub);
+      return insertRecord(env, lid, r, user.sub, body.id);
     }
     if (seg[2] === 'ladder' && m === 'POST') {
       // 爬梯子：由後端產生亂數，結果存起來，之後分享到群組時內容可信
@@ -691,12 +691,20 @@ async function api(req, env, url) {
   }
   throw new HttpError(404, '找不到這個 API');
 }
-async function insertRecord(env, lid, r, sub) {
-  const rid = id16(); const t = now();
-  await env.DB.prepare('INSERT INTO records (id,ledger_id,type,title,category,amount,currency,rate,payer_id,split,date,note,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+// key：前端每開一次「記一筆」產生的編號。網路慢被按了好幾次時，同一個 key 只會留下第一筆
+async function insertRecord(env, lid, r, sub, key = null) {
+  let rid = id16(); const t = now();
+  if (typeof key === 'string' && /^[0-9a-f]{16}$/.test(key)) {
+    const prev = await env.DB.prepare('SELECT * FROM records WHERE id = ?').bind(key).first();
+    if (prev && prev.ledger_id === lid) return recordOut(prev);
+    if (!prev) rid = key;
+  }
+  await env.DB.prepare('INSERT OR IGNORE INTO records (id,ledger_id,type,title,category,amount,currency,rate,payer_id,split,date,note,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(rid, lid, r.type, r.title, r.category, r.amount, r.currency, r.rate, r.payerId, JSON.stringify(r.split), r.date, r.note, sub, t, t).run();
+  const row = await env.DB.prepare('SELECT * FROM records WHERE id = ?').bind(rid).first();
+  if (row.ledger_id !== lid) throw new HttpError(409, '紀錄編號衝突，請再試一次');
   await touch(env, lid);
-  return recordOut(await env.DB.prepare('SELECT * FROM records WHERE id = ?').bind(rid).first());
+  return recordOut(row);
 }
 const touch = (env, lid) => env.DB.prepare('UPDATE ledgers SET updated_at = ? WHERE id = ?').bind(now(), lid).run();
 
