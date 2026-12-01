@@ -26,7 +26,13 @@ test('「+1」～「+5」是報名、附和，不記帳', () => {
   assert.equal(parseQuickEntry('+10 冰棒').amount, 10);
   assert.equal(parseQuickEntry('+1.5 USD').amount, 1.5);
   assert.equal(parseQuickEntry('+5 USD 小費').amount, 5, '寫了幣別就照記');
-  assert.equal(parseQuickEntry('+$3 tip').currency, 'USD');
+  assert.equal(parseQuickEntry('+$3 tip').currency, null, '$ 用帳本幣別');
+  assert.equal(parseQuickEntry('+$3 tip').amount, 3, '有寫 $ 就不是報名用的 +3');
+  assert.equal(parseQuickEntry('+$300 午餐').currency, null);
+  assert.equal(parseQuickEntry('+＄300 午餐').currency, null);
+  assert.equal(parseQuickEntry('+US$300 午餐').currency, 'USD');
+  assert.equal(parseQuickEntry('+300 美金 午餐').currency, 'USD');
+  assert.equal(parseQuickEntry('+NT$300 午餐').currency, 'TWD');
   assert.equal(parseQuickEntry('+3円 糖').currency, 'JPY');
   assert.equal(parseQuickEntry('+15 飲料').amount, 15);
   assert.equal(parseQuickEntry('+１２００ 晚餐').amount, 1200, '全形數字也看得懂');

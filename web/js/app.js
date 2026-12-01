@@ -153,7 +153,7 @@ function helpSheet() {
     sec('在 LINE 直接打字記帳', [
       '<code>+1200 晚餐</code>：全員平分，用帳本的幣別。',
       '<code>+3000 JPY 拉麵 @小安 @我</code>：指定幣別與分攤的人；<code>@我</code> 代表自己，也可以用 LINE 的「提及」。',
-      '幣別可寫 <code>JPY</code>、<code>円</code>、<code>日幣</code>、<code>¥</code>、<code>美金</code>、<code>韓元</code>…，分類會依項目名稱自動判斷。',
+      '幣別可寫 <code>JPY</code>、<code>円</code>、<code>日幣</code>、<code>¥</code>、<code>美金</code>、<code>韓元</code>…，分類會依項目名稱自動判斷。只寫 <code>$</code> 代表帳本的幣別（例如台幣）；美金請寫 <code>USD</code> 或 <code>US$</code>。',
       '付款人＝發訊息的人。要先在網頁上選好自己的身分才能用。',
       '只打 <code>+1</code>～<code>+5</code>（報名、附和）不會記帳；真的要記 5 元以下請寫幣別，例如 <code>+5 TWD 停車</code>。',
       '機器人回覆的卡片上可以按「修改」或「取消這筆」（只有記帳本人能取消）。',

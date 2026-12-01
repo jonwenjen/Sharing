@@ -8,7 +8,8 @@ import { CURRENCIES } from './money.js';
 const ALIASES = {
   '円': 'JPY', '日圓': 'JPY', '日幣': 'JPY', '日元': 'JPY', 'YEN': 'JPY', '¥': 'JPY', '￥': 'JPY',
   '台幣': 'TWD', '臺幣': 'TWD', '元': 'TWD', 'NT': 'TWD', 'NT$': 'TWD',
-  '美金': 'USD', '美元': 'USD', 'US$': 'USD', '$': 'USD',
+  // 單獨的 $ 在台灣多半指台幣：不對應幣別，就用帳本的幣別；美金請寫 USD、US$ 或「美金」
+  '美金': 'USD', '美元': 'USD', 'US$': 'USD',
   '歐元': 'EUR', '€': 'EUR', '韓元': 'KRW', '韓幣': 'KRW', '₩': 'KRW',
   '港幣': 'HKD', '人民幣': 'CNY', '泰銖': 'THB', '฿': 'THB', '英鎊': 'GBP', '£': 'GBP',
 };
